@@ -11,6 +11,8 @@ import bcrypt from 'bcrypt';
 import { ensureAppointmentStatusSchema, earnsAppointmentPay, inactiveAppointmentStatuses, cancellationStatus, consumesPackageSession } from './appointmentStatus.js';
 import createAppointmentStatusRouter from './routes/appointmentStatus.js';
 import cron from 'node-cron';
+import createClubZRouter, { ensureClubZSchema, previousWeek, sendClubZWeek } from './clubZReports.js';
+import { sendClubZReportEmail } from './emailService.js';
 import { ensureAppointmentReminderSchema, sendDueAppointmentReminders, createSessionConfirmationRouter, cancelUnconfirmedSessions } from './appointmentReminders.js';
 import { sendAppointmentConfirmationRequest } from './emailService.js';
 import pool from './db.js'; // Import the centralized pool connection
@@ -318,6 +320,19 @@ wss.on('connection', (ws, req) => {
 app.use(express.json({ verify: (req, _res, buffer) => { req.rawBody = buffer.toString('utf8'); } }));
 app.set('trust proxy', 1);
 await ensureAppointmentStatusSchema(pool);
+await ensureClubZSchema(pool);
+app.use('/api/club-z-reports', createClubZRouter(pool, portalTokenSecret, sendClubZReportEmail));
+const runClubZReports = async () => {
+  try {
+    const local = moment().tz(TZ);
+    if (local.isoWeekday() === 1 && local.hour() < 9) return;
+    const settings = await pool.query('SELECT enabled,first_week::text AS first_week FROM club_z_settings WHERE id=1');
+    const week = previousWeek();
+    if (settings.rows[0]?.enabled && week >= settings.rows[0].first_week) await sendClubZWeek(pool, sendClubZReportEmail, week);
+  } catch (error) { console.error('Club Z weekly report:', error.message); }
+};
+cron.schedule('0 * * * *', runClubZReports, { timezone: TZ });
+void runClubZReports();
 await ensureAppointmentReminderSchema(pool);
 app.use('/session-confirmation', createSessionConfirmationRouter(pool));
 const runAppointmentReminders = () => sendDueAppointmentReminders(pool, sendAppointmentConfirmationRequest)

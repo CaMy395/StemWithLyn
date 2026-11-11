@@ -39,6 +39,10 @@ const transporter = nodemailer.createTransport({
   tls: { rejectUnauthorized: false },
 });
 
+export async function sendClubZReportEmail(message) {
+  return transporter.sendMail({ ...message, from: EMAIL_USER });
+}
+
 export async function sendPortalMessageNotification({ admin, client }) {
   const base = process.env.FRONTEND_URL || 'https://stemwithlyn.onrender.com';
   const url = `${base.replace(/\/$/, '')}/${admin ? 'client-portal/messages' : 'admin/messages'}`;

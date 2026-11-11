@@ -1,4 +1,5 @@
 import { statusLabel, statuses } from '../../appointmentStatus';
+import ClubZReports from './ClubZReports';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { FaArrowDown, FaArrowUp, FaChartLine, FaEdit, FaPlus, FaSearch, FaTimes, FaTrash, FaWallet } from 'react-icons/fa';
 
@@ -130,6 +131,7 @@ const Profits = () => {
   };
 
   return <main className="finance-workspace">
+    <ClubZReports />
     <header className="finance-header"><div><span className="finance-kicker">ADMIN WORKSPACE</span><h1>Profit & loss</h1><p>Track income, expenses, and net performance.</p></div><div><button className="finance-primary" onClick={() => recordSquarePayment()} disabled={saving}>Import Square payment</button> <button className="finance-primary" onClick={() => openForm()}><FaPlus /> Add transaction</button></div></header>
     <section className="finance-stats"><article className="income"><span><FaArrowUp /></span><div><small>INCOME</small><strong>{money.format(totals.income)}</strong><em>{filtered.filter((row) => transactionKind(row) === 'income').length} transactions</em></div></article><article className="expense"><span><FaArrowDown /></span><div><small>EXPENSES</small><strong>{money.format(totals.expenses)}</strong><em>{filtered.filter((row) => transactionKind(row) === 'expense').length} transactions</em></div></article><article className={totals.net < 0 ? 'net negative' : 'net'}><span><FaWallet /></span><div><small>NET PROFIT</small><strong>{money.format(totals.net)}</strong><em>{margin.toFixed(1)}% margin</em></div></article></section>
     <section className="finance-partner-pay"><div><h2>Partner appointment pay</h2><p>Based on scheduled session length: Club Z $25/hour, Above &amp; Beyond $40/hour, United Mentors and BWLA $30/hour. Canceled, not completed, no-show, and needs rescheduling sessions are excluded. These estimates are separate from recorded payments and net profit.</p></div><strong>{money.format(expectedPartnerPay)}</strong></section>
