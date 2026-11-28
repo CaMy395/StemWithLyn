@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import './StudyLibraryPage.css';
+import StudyPdfViewer from './StudyPdfViewer';
 
 const api = process.env.REACT_APP_API_URL || 'http://localhost:3001';
 const token = () => localStorage.getItem('portalToken');
@@ -126,7 +127,7 @@ export default function StudyLibraryPage({ adminMode = false }) {
       if (item.mime_type.includes('wordprocessingml')) {
         const link = document.createElement('a'); link.href = url; link.download = item.file_name; link.click();
         setTimeout(() => URL.revokeObjectURL(url), 60000);
-      } else setPreview({ url, title: item.title, mime: item.mime_type });
+      } else setPreview({ url, title: item.title, mime: item.mime_type, fileName: item.file_name });
     } catch (err) { setError(err.message); }
   };
 
@@ -275,6 +276,6 @@ export default function StudyLibraryPage({ adminMode = false }) {
       </>}
       <div className="study-edit-actions"><button type="button" className="study-cancel" onClick={() => setEditTarget(null)}>Cancel</button><button disabled={busy}>Save changes</button></div>
     </div></form></div>}
-    {preview && <div className="study-modal" role="dialog" aria-modal="true" aria-label={preview.title}><div className="study-modal-content"><div className="study-modal-header"><h2>{preview.title}</h2><button onClick={() => setPreview(null)} aria-label="Close material">×</button></div>{preview.mime === 'application/pdf' ? <iframe title={preview.title} src={preview.url} /> : <img src={preview.url} alt={preview.title} />}</div></div>}
+    {preview && <div className="study-modal" role="dialog" aria-modal="true" aria-label={preview.title}><div className="study-modal-content"><div className="study-modal-header"><h2>{preview.title}</h2><a href={preview.url} download={preview.fileName}>Download</a><button onClick={() => setPreview(null)} aria-label="Close material">×</button></div>{preview.mime === 'application/pdf' ? <StudyPdfViewer url={preview.url} /> : <img src={preview.url} alt={preview.title} />}</div></div>}
   </main>;
 }
