@@ -4,7 +4,7 @@ import axios from "axios";
 import Calendar from "react-calendar";
 import "react-calendar/dist/Calendar.css";
 import "../../ClientSchedulingPage.css";
-import appointmentTypes from "../../data/appointmentTypes.json";
+import appointmentTypes from "../../data/publicAppointmentTypes";
 
 const toDateKey = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 const normalizeTime = (time) => { const value = String(time || "").trim(); return value && value.length === 5 ? `${value}:00` : value; };

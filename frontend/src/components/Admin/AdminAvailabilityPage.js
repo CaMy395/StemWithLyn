@@ -56,13 +56,13 @@ const AdminAvailabilityPage = () => {
   }, [selectedWeekday, selectedAppointmentType]);
 
   const fetchWeekendRequests = async () => {
-    try { const { data } = await axios.get(`${apiUrl}/api/weekend-booking-requests`); setWeekendRequests(Array.isArray(data) ? data : []); }
+    try { const { data } = await axios.get(`${apiUrl}/api/weekend-booking-requests`, { headers: { Authorization: `Bearer ${localStorage.getItem('portalToken') || ''}` } }); setWeekendRequests(Array.isArray(data) ? data : []); }
     catch { setWeekendRequests([]); }
   };
   useEffect(() => { fetchWeekendRequests(); }, []);
 
   const reviewWeekendRequest = async (id, action) => {
-    try { await axios.patch(`${apiUrl}/api/weekend-booking-requests/${id}`, { action }); await fetchWeekendRequests(); setNotice(`Weekend request ${action === 'approve' ? 'approved and added to the schedule' : 'declined'}.`); }
+    try { await axios.patch(`${apiUrl}/api/weekend-booking-requests/${id}`, { action }, { headers: { Authorization: `Bearer ${localStorage.getItem('portalToken') || ''}` } }); await fetchWeekendRequests(); setNotice(`Weekend request ${action === 'approve' ? 'approved and added to the schedule' : 'declined'}.`); }
     catch (error) { alert(error.response?.data?.error || 'Could not review request.'); }
   };
 

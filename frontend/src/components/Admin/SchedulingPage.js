@@ -169,7 +169,7 @@ const SchedulingPage = () => {
             setIsLoading(true);
             try {
                 const [appointmentsRes, clientsRes] = await Promise.all([
-                    axios.get(`${apiUrl}/appointments`),
+                    axios.get(`${apiUrl}/appointments`, { headers: { Authorization: `Bearer ${localStorage.getItem("portalToken") || ""}` } }),
                     axios.get(`${apiUrl}/api/clients`)
                 ]);
     
@@ -200,7 +200,7 @@ const SchedulingPage = () => {
     useEffect(() => {
         const refreshAppointments = async () => {
             try {
-                const response = await axios.get(`${apiUrl}/appointments`);
+                const response = await axios.get(`${apiUrl}/appointments`, { headers: { Authorization: `Bearer ${localStorage.getItem("portalToken") || ""}` } });
                 setAppointments(response.data.map(appointment => ({ ...appointment, date: toDateKey(appointment.date) })));
             } catch (error) { console.error('Could not refresh schedule:', error); }
         };
@@ -318,7 +318,9 @@ const safeEndTime = endTime ? String(endTime) : "";
                 );
             } else {
                 // POST new appointment(s)
-                const response = await axios.post(`${apiUrl}/appointments`, baseAppointment);
+                const response = await axios.post(`${apiUrl}/appointments`, baseAppointment, {
+                    headers: { Authorization: `Bearer ${localStorage.getItem('portalToken') || ''}` },
+                });
                 alert(`✅ ${response.data.appointments.length} appointment(s) added successfully!`);
                 setAppointments([...appointments, ...response.data.appointments]);
             }
@@ -373,7 +375,7 @@ const safeEndTime = endTime ? String(endTime) : "";
           });
       
           // After update, re-fetch appointments
-          const res = await axios.get(`${apiUrl}/appointments`);
+          const res = await axios.get(`${apiUrl}/appointments`, { headers: { Authorization: `Bearer ${localStorage.getItem("portalToken") || ""}` } });
           const updatedAppointments = res.data.map((a) => ({
             ...a,
             date: new Date(a.date).toISOString().split('T')[0]

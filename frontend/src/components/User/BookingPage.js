@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import axios from "axios";
 import Calendar from "react-calendar";
 import "react-calendar/dist/Calendar.css";
-import appointmentTypes from "../../data/appointmentTypes.json";
+import appointmentTypes from "../../data/publicAppointmentTypes";
 
 const PortalSchedulingPage = () => {
   const navigate = useNavigate();

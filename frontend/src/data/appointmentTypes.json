@@ -1,6 +1,6 @@
 [
-  { "title": "Brent Wright Leadership Academy (30 min)", "category": "Tutoring", "price": 0 },
-  { "title": "Brent Wright Leadership Academy (1 hour)", "category": "Tutoring", "price": 0 },
+  { "title": "Brent Wright Leadership Academy (30 min)", "category": "Tutoring", "price": 0, "adminOnly": true },
+  { "title": "Brent Wright Leadership Academy (1 hour)", "category": "Tutoring", "price": 0, "adminOnly": true },
 
   { "title": "Virtual Tutoring (1 hour, @ $60.00)", "category": "Tutoring", "price": 60, "legacyTitle": "Virtual Tutoring (1 hour, @ $50.00)" },
   { "title": "Group Tutoring - Virtual (1 hour, total $50.00)", "category": "Tutoring", "price": 50, "group": true, "maxStudents": 3 },

@@ -257,6 +257,27 @@ async function ensureUniqueUsername(baseUsername) {
 
 const jsonPath = path.join(process.cwd(), '../frontend/src/data/appointmentTypes.json');
 const appointmentTypes = JSON.parse(fs.readFileSync(jsonPath, 'utf-8'));
+const adminOnlyServiceTitles = new Set(appointmentTypes.filter((item) => item.adminOnly)
+  .flatMap(({ title, legacyTitle }) => [title, legacyTitle].filter(Boolean))
+  .map((title) => title.toLowerCase()));
+const isAdminOnlyService = (title) => {
+  const normalized = String(title || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  return adminOnlyServiceTitles.has(normalized) || /^(?:bwla|brent wright leadership academy)\b/.test(normalized);
+};
+const adminOnlyBookingError = 'This session must be scheduled by an administrator.';
+
+async function isSignedAdmin(req) {
+  const token = String(req.headers.authorization || '').match(/^Bearer\s+(\S+)$/i)?.[1];
+  if (!token) return false;
+  let payload;
+  try {
+    payload = jwt.verify(token, portalTokenSecret);
+  } catch {
+    return false;
+  }
+  const user = await pool.query('SELECT role FROM users WHERE id = $1 LIMIT 1', [payload.userId]);
+  return user.rows[0]?.role === 'admin';
+}
 const serviceTitlesForAvailability = (title) => {
   const service = appointmentTypes.find((item) => item.title === title || item.legacyTitle === title);
   return [...new Set([title, service?.title, service?.legacyTitle].filter(Boolean))].map((value) => value.toLowerCase());
@@ -1139,6 +1160,7 @@ app.post("/client/appointments/:id/reschedule", async (req, res) => {
     if (apptRes.rowCount === 0) return res.status(404).json({ error: "Appointment not found." });
 
     const appt = apptRes.rows[0];
+    if (isAdminOnlyService(appt.title)) return res.status(403).json({ error: adminOnlyBookingError });
     if ((appt.client_reschedule_count || 0) >= 1) {
       return res.status(403).json({ error: "Reschedule limit reached. Please contact us." });
     }
@@ -1953,6 +1975,8 @@ app.post('/api/finalize-payment-and-book', async (req, res) => {
     appointmentData
   } = req.body;
 
+  if (isAdminOnlyService(appointmentData?.title)) return res.status(403).json({ error: adminOnlyBookingError });
+
   if (!transactionId) {
     return res.status(400).json({ error: 'Missing Square transactionId.' });
   }
@@ -2059,6 +2083,10 @@ app.post('/api/finalize-payment-and-book', async (req, res) => {
 app.post('/api/create-payment-link', async (req, res) => {
   const { email, amount, itemName, appointmentData } = req.body || {};
 
+  if (isAdminOnlyService(itemName) || isAdminOnlyService(appointmentData?.title)) {
+    return res.status(403).json({ error: adminOnlyBookingError });
+  }
+
   if (!email || amount == null || isNaN(amount)) {
     return res.status(400).json({ error: 'Email and valid amount are required.' });
   }
@@ -2135,9 +2163,12 @@ app.post('/appointments', async (req, res) => {
       weekdays = [],
 
       // admin flag
-      isAdmin = false,
+      isAdmin: requestedAdmin = false,
       send_notification = false,
     } = req.body;
+    const adminOnly = isAdminOnlyService(title);
+    const isAdmin = adminOnly ? await isSignedAdmin(req) : requestedAdmin;
+    if (adminOnly && !isAdmin) return res.status(403).json({ error: adminOnlyBookingError });
     const shouldNotifyClient = isAdmin ? send_notification === true : true;
 
     // ----------------------------
@@ -2461,6 +2492,7 @@ app.post('/appointments', async (req, res) => {
 
 // Get all appointments (WITH client info)
 app.get('/appointments', async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
   try {
     const result = await pool.query(`
       SELECT
@@ -2474,7 +2506,9 @@ app.get('/appointments', async (req, res) => {
       ORDER BY a.date, a.time;
     `);
 
-    res.status(200).json(result.rows);
+    const visibleAppointments = await isSignedAdmin(req) ? result.rows
+      : result.rows.filter((appointment) => !isAdminOnlyService(appointment.title));
+    res.status(200).json(visibleAppointments);
   } catch (error) {
     console.error('❌ Error fetching all appointments:', error);
     res.status(500).json({ error: 'Internal server error' });
@@ -2504,7 +2538,11 @@ app.get('/appointments/by-date', async (req, res) => {
       ORDER BY a.time;
     `, [date]);
 
-    res.json(result.rows);
+    res.json(result.rows.map((appointment) => {
+      if (!isAdminOnlyService(appointment.title)) return appointment;
+      const { id, time, end_time } = appointment;
+      return { id, time, end_time };
+    }));
   } catch (error) {
     console.error("❌ Error fetching appointments by date:", error);
     res.status(500).json({ error: "Failed to fetch appointments." });
@@ -2607,6 +2645,9 @@ app.patch('/appointments/:id', async (req, res) => {
         }
 
         const existingAppointment = existingAppointmentResult.rows[0];
+        if ((isAdminOnlyService(title) || isAdminOnlyService(existingAppointment.title)) && !(await isSignedAdmin(req))) {
+            return res.status(403).json({ error: adminOnlyBookingError });
+        }
         if (inactiveAppointmentStatuses.includes(existingAppointment.status)) {
           const conflict = await pool.query(`SELECT id FROM appointments WHERE id <> $1 AND date = $2
             AND status <> ALL($5::text[]) AND time < COALESCE($4::time, $3::time + interval '30 minutes')
@@ -2918,6 +2959,7 @@ app.post('/client/packages/book', async (req, res) => {
   const auth = await requireSignedClientUser(req);
   if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
   const { title, date, time, end_time } = req.body || {};
+  if (isAdminOnlyService(title)) return res.status(403).json({ error: adminOnlyBookingError });
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '') || date <= getBusinessDateKey() ||
       !/^\d{2}:\d{2}(:\d{2})?$/.test(time || '') || !/^\d{2}:\d{2}(:\d{2})?$/.test(end_time || '')) {
     return res.status(400).json({ error: 'Choose an available date and time after today.' });
@@ -3115,6 +3157,7 @@ const ensureWeekendRequests = () => pool.query(`CREATE TABLE IF NOT EXISTS weeke
 
 app.post('/api/weekend-booking-requests', async (req, res) => {
   const data = req.body || {};
+  if (isAdminOnlyService(data.title)) return res.status(403).json({ error: adminOnlyBookingError });
   const day = /^\d{4}-\d{2}-\d{2}$/.test(data.date || '') ? new Date(`${data.date}T12:00:00`).getDay() : -1;
   if (![0,6].includes(day) || !data.title || !data.client_name || !data.client_email || !data.time || !data.end_time) {
     return res.status(400).json({ error: 'Complete the weekend appointment request.' });
@@ -3129,8 +3172,13 @@ app.post('/api/weekend-booking-requests', async (req, res) => {
   } catch (error) { console.error('Weekend request failed:', error); return res.status(500).json({ error: 'Could not submit weekend request.' }); }
 });
 
-app.get('/api/weekend-booking-requests', async (_req, res) => {
-  try { await ensureWeekendRequests(); const result = await pool.query("SELECT * FROM weekend_booking_requests WHERE status='pending' ORDER BY date,time"); return res.json(result.rows); }
+app.get('/api/weekend-booking-requests', async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  try {
+    await ensureWeekendRequests();
+    const result = await pool.query("SELECT * FROM weekend_booking_requests WHERE status='pending' ORDER BY date,time");
+    return res.json(await isSignedAdmin(req) ? result.rows : result.rows.filter((item) => !isAdminOnlyService(item.title)));
+  }
   catch (error) { return res.status(500).json({ error: 'Could not load weekend requests.' }); }
 });
 
@@ -3144,6 +3192,10 @@ app.patch('/api/weekend-booking-requests/:id', async (req, res) => {
     if (!found.rowCount) { await db.query('ROLLBACK'); return res.status(404).json({ error: 'Pending request not found.' }); }
     const item = found.rows[0];
     if (action === 'approve') {
+      if (isAdminOnlyService(item.title) && !(await isSignedAdmin(req))) {
+        await db.query('ROLLBACK');
+        return res.status(403).json({ error: adminOnlyBookingError });
+      }
       let clientId = item.client_id;
       if (!clientId) { const client = await db.query('SELECT id FROM clients WHERE lower(email)=lower($1) LIMIT 1',[item.client_email]); clientId = client.rows[0]?.id; }
       if (!clientId) { const client = await db.query('INSERT INTO clients(full_name,email,phone) VALUES($1,$2,$3) RETURNING id',[item.client_name,item.client_email,item.client_phone||'']); clientId=client.rows[0].id; }
