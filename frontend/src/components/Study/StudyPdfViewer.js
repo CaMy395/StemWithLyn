@@ -1,13 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { getDocument } from './studyPdfEngine';
 
-export default function StudyPdfViewer({ url }) {
+export default function StudyPdfViewer({ file }) {
   const pagesRef = useRef(null);
   const [status, setStatus] = useState('Loading PDF…');
 
   useEffect(() => {
     const container = pagesRef.current;
-    const loading = getDocument(url);
+    let loading;
     let disposed = false;
     let renderTask;
     setStatus('Loading PDF…');
@@ -15,6 +15,9 @@ export default function StudyPdfViewer({ url }) {
 
     const render = async () => {
       try {
+        const data = new Uint8Array(await file.arrayBuffer());
+        if (disposed) return;
+        loading = getDocument({ data });
         const pdf = await loading.promise;
         for (let number = 1; number <= pdf.numPages; number += 1) {
           if (disposed) return;
@@ -31,23 +34,23 @@ export default function StudyPdfViewer({ url }) {
           canvas.setAttribute('role', 'img');
           canvas.setAttribute('aria-label', `Page ${number} of ${pdf.numPages}`);
           container.appendChild(canvas);
-          renderTask = page.render({ canvasContext: canvas.getContext('2d'), viewport,
+          renderTask = page.render({ canvas, viewport,
             transform: ratio === 1 ? undefined : [ratio, 0, 0, ratio, 0, 0] });
           await renderTask.promise;
           page.cleanup();
           if (!disposed) setStatus(number === pdf.numPages ? `${pdf.numPages} page${pdf.numPages === 1 ? '' : 's'}` : `Loading page ${number + 1} of ${pdf.numPages}…`);
         }
-      } catch (error) {
-        if (!disposed) setStatus('Could not preview this PDF. Download it to view all pages.');
+      } catch {
+        if (!disposed) setStatus('Could not preview this PDF. You can still download the original.');
       }
     };
     render();
     return () => {
       disposed = true;
       renderTask?.cancel();
-      loading.destroy();
+      loading?.destroy().catch(() => {});
     };
-  }, [url]);
+  }, [file]);
 
   return <div className="study-pdf-viewer"><p role="status">{status}</p><div className="study-pdf-pages" ref={pagesRef} /></div>;
 }
