@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import { FaCalendarAlt, FaClock, FaPlus, FaUser } from "react-icons/fa";
 import "../../ClientPortalPage.css";
 import { MessageLink } from './PortalMessages';
+import { CampaignPreferences } from '../CampaignPreferences';
 
 const ClientPortalPage = () => {
   const apiUrl = process.env.REACT_APP_API_URL || "http://localhost:3001";
@@ -433,6 +434,7 @@ const ClientPortalPage = () => {
         <section className="portal-stats"><article><FaCalendarAlt /><div><strong>{upcoming.length}</strong><span>Upcoming</span></div></article><article><FaClock /><div><strong>{appointments.filter(item => item.status === 'completed').length}</strong><span>Completed</span></div></article><article><FaUser /><div><strong>{client?.category || "STEM"}</strong><span>Program</span></div></article></section>
         {packages.length > 0 && <section className="portal-card"><h2>Your tutoring packages</h2><p>Book your remaining sessions whenever an available time works for you. Same-day cancellations, cancellations with less than 24 hours’ notice, and no-shows count as used sessions.</p>{packages.map((item) => <div key={item.key} style={{ display: 'flex', gap: 16, alignItems: 'center', justifyContent: 'space-between', padding: '12px 0' }}><span>{item.title.replace(' - SCHEDULING', '')}: <strong>{item.remaining} of {item.purchased} sessions left</strong><small style={{ display: "block", marginTop: 4 }}>{item.used || 0} used ({item.completed || 0} completed, {item.noShows || 0} no-show) · {item.reserved || 0} booked</small></span>{item.remaining > 0 && <Link to={`/client-portal/schedule?appointmentType=${encodeURIComponent(item.title)}`}>Book a session</Link>}</div>)}</section>}
 
+        <CampaignPreferences />
         {err && <div className="portal-error">{err}</div>}
 
         {!client ? (

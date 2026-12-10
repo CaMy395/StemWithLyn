@@ -12,7 +12,7 @@ import { ensureAppointmentStatusSchema, earnsAppointmentPay, inactiveAppointment
 import createAppointmentStatusRouter from './routes/appointmentStatus.js';
 import cron from 'node-cron';
 import createClubZRouter, { ensureClubZSchema, previousWeek, sendClubZWeek } from './clubZReports.js';
-import { sendClubZReportEmail } from './emailService.js';
+import { sendClubZReportEmail, sendEmailCampaign } from './emailService.js';
 import { ensureAppointmentReminderSchema, sendDueAppointmentReminders, createSessionConfirmationRouter, cancelUnconfirmedSessions } from './appointmentReminders.js';
 import { sendAppointmentConfirmationRequest } from './emailService.js';
 import pool from './db.js'; // Import the centralized pool connection
@@ -27,6 +27,7 @@ import stemAssistantRouter from './routes/stemAssistant.js';
 import createStudyLibraryRouter from './routes/studyLibrary.js';
 import createPortalMessagesRouter from './routes/portalMessages.js';
 import createVisitorAlertsRouter from './routes/visitorAlerts.js';
+import createCampaignPreferences from './routes/campaignPreferences.js';
 import { sendPortalMessageNotification } from './emailService.js';
 import { google } from 'googleapis';
 
@@ -374,6 +375,8 @@ app.use('/api/stem-assistant', stemAssistantRouter);
 app.use('/api/study', createStudyLibraryRouter(pool, portalTokenSecret));
 app.use('/api/messages', createPortalMessagesRouter(pool, portalTokenSecret, sendPortalMessageNotification));
 app.use('/api/visitor-alerts', createVisitorAlertsRouter(pool, portalTokenSecret));
+const campaignPreferences = createCampaignPreferences(pool, portalTokenSecret);
+app.use('/api/campaign-preferences', campaignPreferences);
 
 // Define __filename and __dirname for ES modules
 const __filename = fileURLToPath(import.meta.url);
@@ -1913,20 +1916,17 @@ app.delete('/api/clients/:id', async (req, res) => {
 
 
 app.post("/api/send-campaign", async (req, res) => {
-    const { subject, message, sendTo } = req.body;
-
-    if (!message || !sendTo) {
-        return res.status(400).json({ error: "MessageCati and recipient type are required" });
-    }
-
     try {
-        if (sendTo === "clients" || sendTo === "both") {
-            const clientsResult = await pool.query("SELECT full_name, email FROM clients WHERE email IS NOT NULL");
-            const clients = clientsResult.rows;
-            await sendEmailCampaign(clients, subject, message);
+        if (!(await isSignedAdmin(req))) return res.sendStatus(403);
+        const { subject, message, sendTo } = req.body || {};
+        if (typeof subject !== 'string' || !subject.trim() || typeof message !== 'string' || !message.trim() ||
+            !['clients', 'both'].includes(sendTo)) {
+            return res.status(400).json({ error: 'Subject, message, and a supported recipient type are required.' });
         }
-
-        res.status(200).json({ message: "Campaign sent successfully" });
+        const recipients = (await campaignPreferences.listRecipients()).filter(client => client.email);
+        const footer = '\n\nTo manage email offers, sign in at https://stemwithlyn.com/client-portal and open Campaign preferences.';
+        if (recipients.length) await sendEmailCampaign(recipients, subject, message + footer);
+        res.status(200).json({ message: "Campaign processed", recipientCount: recipients.length });
     } catch (error) {
         console.error("❌ Error sending campaign:", error);
         res.status(500).json({ error: "Failed to send campaign" });
