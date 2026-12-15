@@ -31,6 +31,17 @@ export default function PaymentSuccess() {
         if (!stored) throw new Error("Missing booking details. Please book again.");
 
         const appointmentData = JSON.parse(stored);
+        const checkoutRef = new URLSearchParams(window.location.search).get("checkoutRef");
+        if (checkoutRef) {
+          const payment = await fetch(`${apiUrl}/api/square/record-checkout-income`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ checkoutRef }),
+          });
+          if (!payment.ok) {
+            throw new Error("We couldn’t verify your Square payment yet. Refresh this page to retry without paying again.");
+          }
+        }
 
         // ✅ Create appointment ONLY AFTER payment (your logic)
         const res = await fetch(`${apiUrl}/appointments`, {

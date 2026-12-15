@@ -2,6 +2,7 @@
 import express from 'express';
 import cors from 'cors';
 import { Client, WebhooksHelper } from 'square';
+import { createSquareCheckoutIncome, withSquarePaymentLock } from './squareCheckoutIncome.js';
 import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import moment from 'moment-timezone';
@@ -1967,6 +1968,7 @@ const client = new Client({
 });
 
 const checkoutApi = client.checkoutApi;
+const squareCheckoutIncome = createSquareCheckoutIncome(pool, client);
 
 
 app.post('/api/finalize-payment-and-book', async (req, res) => {
@@ -2087,12 +2089,14 @@ app.post('/api/create-payment-link', async (req, res) => {
     return res.status(403).json({ error: adminOnlyBookingError });
   }
 
-  if (!email || amount == null || isNaN(amount)) {
+  const baseCents = Math.round(Number(amount) * 100);
+  if (!email || !Number.isSafeInteger(baseCents) || baseCents <= 0 || baseCents > 100000000) {
     return res.status(400).json({ error: 'Email and valid amount are required.' });
   }
 
   try {
-    const baseAmount = Number(amount);
+    const baseAmount = baseCents / 100;
+    const checkoutRef = crypto.randomUUID();
     const processingFee = (baseAmount * 0.029) + 0.30;
     const grossCents = Math.round((baseAmount + processingFee) * 100);
 
@@ -2103,8 +2107,8 @@ app.post('/api/create-payment-link', async (req, res) => {
 
     // ✅ success page reads localStorage; these params are just a bonus for display/debug
     const redirectUrl =
-      `${frontendBase}/payment-success` +
-      `?email=${encodeURIComponent(email)}` +
+      `${frontendBase}/payment-success?checkoutRef=${checkoutRef}` +
+      `&email=${encodeURIComponent(email)}` +
       `&title=${encodeURIComponent(appointmentData?.title || itemName || "Appointment")}` +
       `&amount=${encodeURIComponent(String(baseAmount))}`;
 
@@ -2124,12 +2128,13 @@ app.post('/api/create-payment-link', async (req, res) => {
       },
     });
 
-    const url = response?.result?.paymentLink?.url;
+    const { url, orderId } = response?.result?.paymentLink || {};
 
-    if (!url) {
+    if (!url || !orderId) {
       return res.status(500).json({ error: 'Failed to create payment link (missing url).' });
     }
 
+    await squareCheckoutIncome.register(orderId, checkoutRef, appointmentData?.title || itemName || 'Tutoring', baseCents, grossCents);
     return res.status(200).json({ url });
   } catch (error) {
     console.error('❌ Error creating payment link:', error);
@@ -2137,6 +2142,21 @@ app.post('/api/create-payment-link', async (req, res) => {
   }
 });
 
+app.post('/api/square/record-checkout-income', async (req, res) => {
+  const checkoutRef = req.body?.checkoutRef;
+  if (typeof checkoutRef !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(checkoutRef)) {
+    return res.status(400).json({ error: 'Missing checkout reference.' });
+  }
+  try {
+    if (!(await squareCheckoutIncome.confirm(checkoutRef))) {
+      return res.status(409).json({ error: 'Square has not confirmed this checkout yet.' });
+    }
+    return res.json({ recorded: true });
+  } catch (error) {
+    console.error('Square checkout income error:', error.code || error.name);
+    return res.status(503).json({ error: 'Could not verify the Square payment.' });
+  }
+});
 
 app.post('/appointments', async (req, res) => {
   try {
@@ -3551,7 +3571,7 @@ app.post('/api/square/webhook', async (req, res) => {
   const notificationUrl = process.env.SQUARE_WEBHOOK_NOTIFICATION_URL || 'https://stemwithlyn.onrender.com/api/square/webhook';
   const signature = String(req.headers['x-square-hmacsha256-signature'] || '');
   if (!signatureKey) return res.status(503).json({ error: 'Square webhook is not configured.' });
-  if (!WebhooksHelper.isValidWebhookEventSignature(req.rawBody || JSON.stringify(req.body), signature, signatureKey, notificationUrl)) {
+  if (!(await WebhooksHelper.isValidWebhookEventSignature(req.rawBody || JSON.stringify(req.body), signature, signatureKey, notificationUrl))) {
     return res.status(403).json({ error: 'Invalid Square webhook signature.' });
   }
   const eventId = String(req.body?.event_id || '');
@@ -3563,6 +3583,11 @@ app.post('/api/square/webhook', async (req, res) => {
     )`);
     await pool.query(`INSERT INTO square_webhook_events (event_id, event_type, payload)
       VALUES ($1,$2,$3::jsonb) ON CONFLICT (event_id) DO NOTHING`, [eventId, eventType, JSON.stringify(req.body)]);
+    const payment = req.body?.data?.object?.payment;
+    if (['payment.created', 'payment.updated'].includes(eventType) && payment?.status === 'COMPLETED' &&
+        payment.order_id && payment.id) {
+      await squareCheckoutIncome.record(payment.order_id, payment.id);
+    }
     return res.sendStatus(200);
   } catch (error) {
     console.error('Square webhook processing failed:', error);
@@ -3597,25 +3622,29 @@ app.post('/api/profits/square-payment', async (req, res) => {
     if (!Number.isSafeInteger(grossCents) || !Number.isSafeInteger(feeCents)) {
       return res.status(422).json({ error: 'Square returned an invalid payment amount or fee.' });
     }
-    const existing = await pool.query('SELECT id FROM profits WHERE processor_txn_id = $1 LIMIT 1', [paymentId]);
-    if (existing.rowCount && existing.rows[0].id !== profitId) {
-      return res.status(409).json({ error: 'This Square payment is already recorded in profits.' });
-    }
-    const gross = grossCents / 100, fee = feeCents / 100, net = (grossCents - feeCents) / 100;
-    const description = `Square payment ${paymentId}`;
-    let result;
-    if (profitId !== null) {
-      result = await pool.query(`UPDATE profits SET amount = $1, gross_amount = $2, fee_amount = $3, net_amount = $1,
-        processor = 'Square', processor_txn_id = $4, type = 'Tutoring Payment', category = 'Income',
-        description = replace(description, '(Square fee estimated)', '(Square fee verified)')
-        WHERE id = $5 RETURNING *`, [net, gross, fee, paymentId, profitId]);
-      if (!result.rowCount) return res.status(404).json({ error: 'Profit record not found.' });
-    } else {
-      result = await pool.query(`INSERT INTO profits (category, description, amount, type, processor, processor_txn_id,
-        gross_amount, fee_amount, net_amount) VALUES ('Income', $1, $2, 'Tutoring Payment', 'Square', $3, $4, $5, $2) RETURNING *`,
-        [description, net, paymentId, gross, fee]);
-    }
-    return res.json(result.rows[0]);
+    const saved = await withSquarePaymentLock(pool, paymentId, async db => {
+      const existing = await db.query('SELECT id FROM profits WHERE processor_txn_id = $1 LIMIT 1', [paymentId]);
+      if (existing.rowCount && existing.rows[0].id !== profitId) {
+        return { status: 409, error: 'This Square payment is already recorded in profits.' };
+      }
+      const gross = grossCents / 100, fee = feeCents / 100, net = (grossCents - feeCents) / 100;
+      const description = `Square payment ${paymentId}`;
+      let result;
+      if (profitId !== null) {
+        result = await db.query(`UPDATE profits SET amount = $1, gross_amount = $2, fee_amount = $3, net_amount = $1,
+          processor = 'Square', processor_txn_id = $4, type = 'Tutoring Payment', category = 'Income',
+          description = replace(description, '(Square fee estimated)', '(Square fee verified)')
+          WHERE id = $5 RETURNING *`, [net, gross, fee, paymentId, profitId]);
+        if (!result.rowCount) return { status: 404, error: 'Profit record not found.' };
+      } else {
+        result = await db.query(`INSERT INTO profits (category, description, amount, type, processor, processor_txn_id,
+          gross_amount, fee_amount, net_amount, created_at)
+          VALUES ('Income', $1, $2, 'Tutoring Payment', 'Square', $3, $4, $5, $2, COALESCE($6::timestamptz, now())) RETURNING *`,
+          [description, net, paymentId, gross, fee, payment.createdAt || null]);
+      }
+      return { row: result.rows[0] };
+    });
+    return saved.error ? res.status(saved.status).json({ error: saved.error }) : res.json(saved.row);
   } catch (error) {
     console.error('Square profit reconciliation failed:', error);
     return res.status(502).json({ error: 'Could not retrieve the Square payment.' });
