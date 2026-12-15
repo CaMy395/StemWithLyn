@@ -24,7 +24,14 @@ function database(sessions=[row],state=null) {
 test('unreviewed booked sessions block an invoice and are not billed',async()=>{
   const report=await loadClubZWeek(database([row,{...row,id:2,status:'scheduled'}]),'2026-10-26');
   assert.equal(report.total,25);assert.equal(report.completed.length,1);assert.equal(report.issues.length,1);
+  assert.match(report.issues[0], /Example Student on 2026-10-27 at 17:00/);
+  assert.equal(report.sessions[1].needsFinalStatus, true);
   await assert.rejects(()=>sendClubZWeek(database([row,{...row,id:2,status:'scheduled'}]),()=>assert.fail('must not send'),'2026-10-26'),/Review Scheduled/);
+});
+test('draft PDF contains attendance and invoice pages without the tutor signature',async()=>{
+  const pdf=await createClubZPdf({start:'2026-10-26',end:'2026-11-01',total:25,draft:true,completed:[{...row,hours:1}]});
+  assert.doesNotMatch(pdf.toString('latin1'),/\/Subtype \/Image/);
+  assert.match(pdf.toString('latin1'),/\/Count 2/);
 });
 test('sent and uncertain deliveries never resend',async()=>{
   assert.deepEqual(await sendClubZWeek(database([row],'sent'),()=>assert.fail('must not send'),'2026-10-26'),{alreadySent:true});

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 const TZ = 'America/New_York';
 const signaturePath = fileURLToPath(new URL('./assets/caitlyn-signature.png', import.meta.url));
+const pendingStatuses = new Set(['scheduled', 'rescheduled', 'confirmed']);
 export const previousWeek = (now = new Date()) => moment(now).tz(TZ).startOf('isoWeek').subtract(1, 'week').format('YYYY-MM-DD');
 export function weekRange(start) {
   const day = moment.tz(start, 'YYYY-MM-DD', true, TZ);
@@ -28,19 +29,23 @@ export async function ensureClubZSchema(pool) {
 }
 export async function loadClubZWeek(db, start) {
   const range = weekRange(start);
-  const { rows } = await db.query(`SELECT a.id, a.client_id, a.date::text AS date, a.time, a.end_time, a.status,
+  const { rows } = await db.query(`SELECT a.id, a.client_id, a.date::text AS date, a.time, a.end_time, a.status, a.status_note,
     c.full_name AS student, COALESCE(p.parent_name,'') AS parent_name,
     COALESCE(NULLIF(d.subject,''),p.subject,'') AS subject, COALESCE(d.notes,'') AS notes
     FROM appointments a JOIN clients c ON c.id=a.client_id
     LEFT JOIN club_z_students p ON p.client_id=c.id LEFT JOIN club_z_session_details d ON d.appointment_id=a.id
     WHERE lower(trim(c.category)) IN ('club z','club z!','club-z') AND a.date BETWEEN $1::date AND $2::date
     ORDER BY c.full_name,a.date,a.time,a.id`, [range.start, range.end]);
-  const sessions = rows.map(row => ({ ...row, hours: sessionHours(row) }));
+  const sessions = rows.map(row => ({ ...row, hours: sessionHours(row),
+    needsFinalStatus: !row.status || pendingStatuses.has(row.status) }));
   const completed = sessions.filter(row => row.status === 'completed');
   const issues = completed.flatMap(row => [!row.parent_name.trim() && `${row.student}: add parent name`, !row.subject.trim() && `${row.student} (${row.date}): add subject`, !row.hours && `${row.student} (${row.date}): correct start/end time`].filter(Boolean));
-  if (sessions.some(row => !row.status || ['scheduled','rescheduled','confirmed'].includes(row.status))) issues.push('Review Scheduled/Rescheduled/Confirmed sessions and mark their final status before sending.');
+  for (const row of sessions.filter(row => row.needsFinalStatus)) {
+    issues.push(`Review Scheduled/Rescheduled/Confirmed sessions: ${row.student} on ${row.date} at ${String(row.time).slice(0,5)} is ${row.status || 'scheduled'}. Choose its final status before emailing.`);
+  }
   const delivery = await db.query('SELECT state,sent_at,error FROM club_z_deliveries WHERE week_start=$1', [start]);
-  return { ...range, sessions, completed, issues, total: Math.round(completed.reduce((sum,row) => sum + (row.hours || 0) * 25, 0) * 100) / 100, delivery: delivery.rows[0] || null };
+  return { ...range, sessions, completed, issues, weekEnded: moment.tz(TZ).format('YYYY-MM-DD') > range.end,
+    total: Math.round(completed.reduce((sum,row) => sum + (row.hours || 0) * 25, 0) * 100) / 100, delivery: delivery.rows[0] || null };
 }
 
 export async function createClubZPdf(report) {
@@ -59,20 +64,20 @@ export async function createClubZPdf(report) {
     const groups = new Map();
     for (const row of report.completed) { if (!groups.has(row.client_id)) groups.set(row.client_id,[]); groups.get(row.client_id).push(row); }
     for (const rows of groups.values()) for (let offset=0; offset<rows.length; offset+=3) {
-      doc.addPage(); text('Weekly Tutoring Report',45,45,520,18);
+      doc.addPage(); text(report.draft ? 'DRAFT — Weekly Tutoring Report' : 'Weekly Tutoring Report',45,45,520,18);
       text(`Week of ${report.start} - ${report.end}`,45,75); text(`Student: ${rows[0].student}`,45,105); text('Tutor: Caitlyn Myland',45,135);
       rows.slice(offset,offset+3).forEach((row,index) => {
         const y=180+index*180; doc.rect(45,y,522,170).stroke();
         text(`Subject Area(s): ${row.subject}`,58,y+12,490); text(`Session Date: ${row.date}    Start: ${row.time.slice(0,5)}    End: ${row.end_time.slice(0,5)}`,58,y+43,490);
         text("Adult's Signature: ________________________________________",58,y+73);
         text("Tutor's Signature:",58,y+103,105);
-        doc.image(signaturePath,164,y+80,{width:94,height:50.6});
+        if (!report.draft) doc.image(signaturePath,164,y+80,{width:94,height:50.6});
         text(`Tutor Notes: ${row.notes}`,58,y+133,490);
       });
     }
     const students=[...groups.values()];
     for(let offset=0; offset<Math.max(students.length,1); offset+=12) {
-      doc.addPage(); text('INVOICE',45,45,520,20); text(`Invoice: CZ-${report.start}${offset ? `-${offset/12+1}` : ''}    Week: ${report.start} - ${report.end}`,45,80);
+      doc.addPage(); text(report.draft ? 'DRAFT — INVOICE' : 'INVOICE',45,45,520,20); text(`Invoice: CZ-${report.start}${offset ? `-${offset/12+1}` : ''}    Week: ${report.start} - ${report.end}`,45,80);
       text('From: Caitlyn Myland\n1030 NW 200th Ter, Miami, FL 33169\n(305) 467-3463',45,115);
       text('Bill To: Club Z! In Home Tutoring\n9195 Collins Ave Suite #310\nSurfside, FL 33154',45,180);
       text('Student / Parent',45,250,185); text('Dates tutored',235,250,155); text('Hours',395,250,50); text('Rate',450,250,45); text('Due',505,250,60);
@@ -91,7 +96,7 @@ export async function sendClubZWeek(pool, sendMail, start) {
     const report=await loadClubZWeek(db,start);
     if(report.delivery?.state==='sent') return { alreadySent:true };
     if(report.delivery?.state==='sending') throw new Error('Delivery outcome is uncertain. Check the sent mailbox before retrying.');
-    if(moment.tz(TZ).format('YYYY-MM-DD')<=report.end) throw new Error('This week has not ended yet.');
+    if(!report.weekEnded) throw new Error('This week has not ended yet.');
     if(report.issues.length) throw new Error(report.issues.join('; '));
     if(!report.completed.length) throw new Error('No completed Club Z sessions for this week.');
     const content=await createClubZPdf(report);
@@ -119,7 +124,15 @@ export default function createClubZRouter(pool,secret,sendMail) {
     await pool.query('INSERT INTO club_z_students(client_id,parent_name,subject) VALUES($1,$2,$3) ON CONFLICT(client_id) DO UPDATE SET parent_name=EXCLUDED.parent_name,subject=EXCLUDED.subject',[rows[0].client_id,parent_name,subject]);
     await pool.query('INSERT INTO club_z_session_details(appointment_id,subject,notes) VALUES($1,$2,$3) ON CONFLICT(appointment_id) DO UPDATE SET subject=EXCLUDED.subject,notes=EXCLUDED.notes',[id,subject,notes]);res.json({saved:true});
   }));
-  router.get('/pdf',handle(async(req,res)=>{const report=await loadClubZWeek(pool,req.query.week);if(report.issues.length) throw new Error(report.issues.join('; '));res.type('pdf').send(await createClubZPdf(report));}));
+  router.get('/pdf',handle(async(req,res)=>{
+    const report=await loadClubZWeek(pool,req.query.week);
+    const draft = req.query.draft === '1';
+    if (!draft && report.issues.length) throw new Error(report.issues.join('; '));
+    const completed = draft ? report.completed.filter(row => row.hours) : report.completed;
+    if (!completed.length) throw new Error('No completed sessions with valid start and end times to download.');
+    const total = Math.round(completed.reduce((sum, row) => sum + row.hours * 25, 0) * 100) / 100;
+    res.type('pdf').send(await createClubZPdf({ ...report, draft, completed, total }));
+  }));
   router.post('/send',handle(async(req,res)=>res.json(await sendClubZWeek(pool,sendMail,req.body.week))));
   return router;
 }
