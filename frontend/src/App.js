@@ -24,6 +24,7 @@ import SchedulingPage from './components/Admin/SchedulingPage';
 import AdminAvailabilityPage from './components/Admin/AdminAvailabilityPage';
 import AdminDashboard from './components/Admin/AdminDashboard';
 import MentorSessionLog from './components/Admin/MentorSessionLog';
+import AdminForms from './components/Admin/AdminForms';
 import PaymentSuccess from './components/Public/PaymentSuccess';
 import ScholarshipsPage from './components/Public/ScholarshipsPage';
 import StemChatBox from './components/Public/StemChatBox';
@@ -195,10 +196,10 @@ const AppContent = ({ userRole, handleLogout, onLogin, totalFormsCount }) => {
                     <Link to="/admin">Home</Link>
                 </li>
 
-                {/* Tasks & Forms */}
+                {/* Tasks and finance */}
                 <li className="dropdown">
                     <span onClick={() => toggleDropdown("tasks")}>
-                        Tasks & Forms ▾
+                        Tasks & Finance ▾
                     </span>
 
                     {openDropdown === "tasks" && (
@@ -214,22 +215,13 @@ const AppContent = ({ userRole, handleLogout, onLogin, totalFormsCount }) => {
                                 My Profits
                             </Link>
 
-                            -
-
-                            <Link to="/admin/intake-forms">
-                                Intake Forms
-
-                                {totalFormsCount > 0 && (
-                                    <span className="notification-badge">
-                                        {totalFormsCount}
-                                    </span>
-                                )}
-                            </Link>
-
                         </ul>
                     )}
                 </li>
 
+                <li><Link to="/admin/forms">Forms {totalFormsCount > 0 && (
+                    <span className="notification-badge">{totalFormsCount}</span>
+                )}</Link></li>
                 <li>
                     <Link to="/admin/clients">
                         Clients
@@ -335,6 +327,7 @@ const AppContent = ({ userRole, handleLogout, onLogin, totalFormsCount }) => {
                 <Route path="/admin/clients" element={userRole === 'admin' ? <Clients /> : <Navigate to="/login" />} />
                 <Route path="/admin/profits" element={userRole === 'admin' ? <Profits /> : <Navigate to="/login" />} />
                 <Route path="/admin/intake-forms" element={userRole === 'admin' ? <AdminIntakeForms />: <Navigate to="/login" />} />
+                <Route path="/admin/forms" element={userRole === 'admin' ? <AdminForms /> : <Navigate to="/login" />} />
                 <Route path="/admin/mytasks" element={userRole === 'admin' ? <MyTasks /> : <Navigate to="/login" />} />
                 <Route path="/admin/mentors-log" element={userRole === 'admin' ? <MentorSessionLog /> : <Navigate to="/login" />} />
 
