@@ -16,6 +16,7 @@ import createClubZRouter, { ensureClubZSchema, previousWeek, sendClubZWeek } fro
 import { sendClubZReportEmail, sendEmailCampaign } from './emailService.js';
 import { ensureAppointmentReminderSchema, sendDueAppointmentReminders, createSessionConfirmationRouter, cancelUnconfirmedSessions } from './appointmentReminders.js';
 import { sendAppointmentConfirmationRequest } from './emailService.js';
+import { createAppointmentTextPreferences, createAppointmentTextSender } from './appointmentTexts.js';
 import pool from './db.js'; // Import the centralized pool connection
 import { expandAvailability, serviceDuration } from './schedulingSlots.js';
 import axios from "axios"; // ✅ Import axios
@@ -358,7 +359,9 @@ cron.schedule('0 * * * *', runClubZReports, { timezone: TZ });
 void runClubZReports();
 await ensureAppointmentReminderSchema(pool);
 app.use('/session-confirmation', createSessionConfirmationRouter(pool));
-const runAppointmentReminders = () => sendDueAppointmentReminders(pool, sendAppointmentConfirmationRequest)
+const sendAppointmentText = createAppointmentTextSender();
+app.use('/api/appointment-text-preferences', createAppointmentTextPreferences(pool, portalTokenSecret, Boolean(sendAppointmentText)));
+const runAppointmentReminders = () => sendDueAppointmentReminders(pool, sendAppointmentConfirmationRequest, sendAppointmentText)
   .catch(error => console.error('Appointment confirmation check failed:', error.message));
 cron.schedule('*/5 * * * *', runAppointmentReminders, { timezone: TZ });
 void runAppointmentReminders();

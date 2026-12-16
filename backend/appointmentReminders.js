@@ -1,17 +1,20 @@
 import crypto from 'node:crypto';
 import express from 'express';
+import { mobileNumber } from './appointmentTexts.js';
 
 // Persist delivery per session time so rescheduled sessions receive a fresh request.
 export async function ensureAppointmentReminderSchema(pool) {
+  await pool.query('ALTER TABLE clients ADD COLUMN IF NOT EXISTS appointment_text_phone text');
   await pool.query(`ALTER TABLE appointments
     ADD COLUMN IF NOT EXISTS reminder_session_start timestamptz,
     ADD COLUMN IF NOT EXISTS reminder_sent_at timestamptz,
+    ADD COLUMN IF NOT EXISTS reminder_channel text,
     ADD COLUMN IF NOT EXISTS confirmation_token text,
     ADD COLUMN IF NOT EXISTS confirmation_session_start timestamptz,
     ADD COLUMN IF NOT EXISTS attendance_confirmed_at timestamptz`);
 }
 
-export async function sendDueAppointmentReminders(pool, sendEmail) {
+export async function sendDueAppointmentReminders(pool, sendEmail, sendText = null) {
   const db = await pool.connect();
   let locked = false;
   try {
@@ -19,24 +22,38 @@ export async function sendDueAppointmentReminders(pool, sendEmail) {
     locked = lock.rows[0].locked;
     if (!locked) return;
     const { rows } = await db.query(`SELECT a.id, a.title, a.date::text AS date, a.time,
-        c.full_name, c.email,
+        c.full_name, c.email, c.phone, c.appointment_text_phone,
         (a.date + a.time) AT TIME ZONE 'America/New_York' AS session_start
       FROM appointments a JOIN clients c ON c.id = a.client_id
       WHERE COALESCE(a.status, 'scheduled') IN ('scheduled', 'rescheduled')
-        AND NULLIF(TRIM(c.email), '') IS NOT NULL
+        AND (NULLIF(TRIM(c.email), '') IS NOT NULL OR ($1::boolean AND c.appointment_text_phone IS NOT NULL))
         AND (a.date + a.time) AT TIME ZONE 'America/New_York' > now()
         AND (a.date + a.time) AT TIME ZONE 'America/New_York' <= now() + interval '24 hours'
         AND a.reminder_session_start IS DISTINCT FROM
           ((a.date + a.time) AT TIME ZONE 'America/New_York')
-      ORDER BY a.date, a.time`);
+      ORDER BY a.date, a.time`, [Boolean(sendText)]);
     for (const appointment of rows) {
       try {
         const token = crypto.randomBytes(32).toString('hex');
         await db.query(`UPDATE appointments SET confirmation_token = $2 WHERE id = $1`, [appointment.id, token]);
         const base = (process.env.PUBLIC_URL || process.env.FRONTEND_URL || 'https://stemwithlyn.onrender.com').replace(/\/$/, '');
-        await sendEmail({ ...appointment, confirmationUrl: `${base}/session-confirmation/${token}` });
-        await db.query(`UPDATE appointments SET reminder_session_start = $2, reminder_sent_at = now()
-          WHERE id = $1`, [appointment.id, appointment.session_start]);
+        const message = { ...appointment, confirmationUrl: `${base}/session-confirmation/${token}` };
+        const phone = mobileNumber(appointment.phone);
+        let channel = 'email';
+        if (sendText && phone && phone === appointment.appointment_text_phone) {
+          try {
+            await sendText({ ...message, phone });
+            channel = 'sms';
+          } catch {
+            console.error(`Brevo did not accept the confirmation text for session ${appointment.id}.`);
+          }
+        }
+        if (channel === 'email') {
+          if (!appointment.email?.trim()) continue;
+          await sendEmail(message);
+        }
+        await db.query(`UPDATE appointments SET reminder_session_start = $2, reminder_sent_at = now(), reminder_channel = $3
+          WHERE id = $1`, [appointment.id, appointment.session_start, channel]);
       } catch (error) {
         console.error(`Appointment confirmation email failed for session ${appointment.id}:`, error.message);
       }
@@ -95,6 +112,7 @@ export async function cancelUnconfirmedSessions(pool, cancelCalendarEvent) {
     WHERE status IN ('scheduled', 'rescheduled')
       AND reminder_session_start = ((date + time) AT TIME ZONE 'America/New_York')
       AND reminder_sent_at < (date::timestamp AT TIME ZONE 'America/New_York')
+      AND reminder_channel IS DISTINCT FROM 'sms'
       AND now() >= (date::timestamp AT TIME ZONE 'America/New_York')
       AND (date + time) AT TIME ZONE 'America/New_York' > now()
       AND confirmation_session_start IS DISTINCT FROM ((date + time) AT TIME ZONE 'America/New_York')`);
